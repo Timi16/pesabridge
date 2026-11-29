@@ -11,9 +11,13 @@ let token = "";
 const rows: string[] = [];
 let failures = 0;
 
-async function call(path: string, body?: unknown, headers: Record<string, string> = {}) {
+async function call(path: string, body?: unknown, headers: Record<string, string> = {}, left = 3): Promise<{ status: number; body: any }> {
   const r = await fetch(BASE + path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
-  return { status: r.status, body: (await r.json()) as any };
+  const out = { status: r.status, body: (await r.json()) as any };
+  if (r.status < 500 || path === "/api/testnet/prepare" || left === 0) return out;
+  console.log("retrying", path, r.status, out.body.error); // every call here is safe to repeat
+  await sleep(2000);
+  return call(path, body, headers, left - 1);
 }
 const sign = (xdr: string) => {
   const t = TransactionBuilder.fromXDR(xdr, Networks.TESTNET);
@@ -55,7 +59,13 @@ await check("Wallet sign-in", !!token, `wallet ${me.publicKey().slice(0, 8)}…`
 const replay = await call("/api/auth/verify", { xdr: sign(ch.body.xdr) });
 await check("Replayed sign-in refused", replay.status === 401, `HTTP ${replay.status}`);
 
-const prep = await call("/api/testnet/prepare", {});
+let prep = await call("/api/testnet/prepare", {});
+for (let i = 0; i < 12 && prep.status !== 200; i++) {
+  console.log("waiting for the Testnet faucet:", prep.status, prep.body.error); // it is sometimes slow or busy
+  await sleep(15_000);
+  prep = await call("/api/testnet/prepare", {});
+}
+if (prep.status !== 200) throw new Error(`The Testnet faucet did not fund the wallet: ${prep.body.error}`);
 await call("/api/testnet/submit", { xdr: sign(prep.body.xdr) });
 const acc = (await call("/api/account")).body;
 await check("Testnet USDC balance shown", Number(acc.usdc) === 25, `${acc.usdc} USDC`);
