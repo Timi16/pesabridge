@@ -1,11 +1,11 @@
 # Test report
 
-Date: 29 November 2026. Evidence: `npm test` (65 tests), `npm run test:testnet` ([24 checks with public links](TESTNET-RUN.md)),
+Date: 29 November 2026. Evidence: `npm test` (66 tests), `npm run test:testnet` ([24 checks with public links](TESTNET-RUN.md)),
 a browser run in Chrome, and a crash test.
 
 | Required by the brief | Result | Evidence |
 |---|---|---|
-| Connect a supported Stellar Testnet wallet | Pass, with one limit | Browser: connected through Stellar Wallets Kit and signed in. Run with the built-in test wallet; extension wallets not yet tried by hand |
+| Connect a supported Stellar Testnet wallet | Pass, with one limit | Albedo: connected through Stellar Wallets Kit, signed in, funded and paid, ending in a completed Daraja sandbox payout (`PB-NNEAKBZ06X`, `PB-T1C5EE7Z85`), with the browser's popup blocker on. Also the built-in test wallet. Extension wallets not yet tried by hand |
 | Display Testnet USDC balance | Pass | Testnet run, browser |
 | Enter a valid amount; invalid ones refused | Pass | Testnet run (5 invalid amounts), unit tests (14), browser |
 | Retrieve rate and fees | Pass | Live rate from CoinGecko with a second source cross-checked. Fees are simulated and labelled |
@@ -21,7 +21,7 @@ a browser run in Chrome, and a crash test.
 
 ## Other results
 
-* **Database.** The 65 tests pass on embedded Postgres and on a real PostgreSQL 19 server.
+* **Database.** The 66 tests pass on embedded Postgres. The 65 that existed then also passed on a real PostgreSQL 19 server.
 * **Crash.** The server was killed (`kill -9`) while submitting. After restart, with nobody watching, the withdrawal was verified,
   the payout failed as scripted and the USDC was returned within 60 seconds. An earlier run showed a crashed process could block
   recovery for up to 120 seconds; the lock now lasts 30 seconds and a test covers it.
@@ -52,6 +52,8 @@ Two bugs found while wiring it: list updates were ignored (the first test hid th
 | A payout request never confirmed stayed silent | Flagged for review, still retried |
 | Success reported during the refund hold still refunded | Refund stopped and sent to review |
 | Low contrast on faded decimals; plain 404; no security headers | Fixed. Automated accessibility scan (axe, WCAG A/AA) is clean on landing, withdraw, activity and review |
+| Albedo's window, when the browser blocked it, left the app waiting forever | The app says the window was blocked, and the next press continues from the same step |
+| One dropped database connection became an error for the user | Reads, and opening a transaction, are tried again. Writes are not, because they may already have been applied |
 | Wallet kit woke MetaMask on load | Only Varial/Freighter, Albedo, xBull, Rabet, Hana and the test wallet are loaded |
 
 ## Known
@@ -93,7 +95,7 @@ This is Safaricom's sandbox. No shillings moved.
 | Item | Why | What is needed |
 |---|---|---|
 | Daraja status query | Not needed in the run, because the result arrived. Built from documentation only | A payout whose result is lost |
-| Extension wallets (Freighter/Varial, xBull, Albedo…) | Need a person and an installed wallet | Connect each on Testnet and make one withdrawal |
+| Extension wallets (Freighter/Varial, xBull, Rabet, Hana) | Need a person and an installed wallet | Connect each on Testnet and make one withdrawal |
 | Hosted app | The website itself still runs locally | Follow the README |
 | Screen reader pass, load test | Not done | |
 
