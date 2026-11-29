@@ -5,7 +5,7 @@ import { stroops } from "@/components/AppHeader";
 import { Calculator } from "@/components/Calculator";
 import { I, Icon, Info } from "@/components/bits";
 import { useRate } from "@/components/useRate";
-import { ApiError, useWallet } from "@/components/Wallet";
+import { ApiError, WindowBlocked, useWallet } from "@/components/Wallet";
 import { formatUsdc } from "@/lib/money";
 
 type Health = { provider: string; simulated: boolean };
@@ -16,6 +16,7 @@ export function Withdraw() {
   const router = useRouter();
   const initial = useSearchParams().get("amount")?.slice(0, 20) ?? undefined;
   const { refresh } = w;
+  const prepared = useRef<{ xdr: string; until: number } | null>(null);
   const typed = useRef<string | undefined>(undefined);
   const amountProps = { initial: typed.current ?? initial, onAmount: (a: string) => void (typed.current = a) };
   const [health, setHealth] = useState<Health | null>(null);
@@ -57,10 +58,13 @@ export function Withdraw() {
     setError(null);
     setFunding(true);
     try {
-      const p = await w.call<{ xdr: string }>("/api/testnet/prepare", { body: {} });
-      await w.call("/api/testnet/submit", { body: { xdr: await w.sign(p.xdr) } });
+      if (!prepared.current || prepared.current.until < Date.now()) prepared.current = { ...(await w.call<{ xdr: string }>("/api/testnet/prepare", { body: {} })), until: Date.now() + 45_000 };
+      const signed = await w.sign(prepared.current.xdr);
+      prepared.current = null;
+      await w.call("/api/testnet/submit", { body: { xdr: signed } });
       await w.refresh();
     } catch (e) {
+      if (!(e instanceof WindowBlocked)) prepared.current = null;
       setError((e as Error).message);
     } finally {
       setFunding(false);

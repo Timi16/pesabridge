@@ -49,12 +49,35 @@ async function loadKit() {
 let kit: ReturnType<typeof loadKit> | null = null;
 const getKit = () => (kit ??= loadKit().catch((e) => ((kit = null), Promise.reject(e))));
 
+export class WindowBlocked extends Error {
+  constructor() {
+    super("Your browser blocked the wallet window. Press the button again to open it.");
+  }
+}
+
+/** Some wallets sign in a window. Browsers block one opened too long after a click, and the wallet then never answers. */
+async function orBlocked<T>(ask: () => Promise<T>): Promise<T> {
+  const open = window.open;
+  try {
+    return await new Promise<T>((ok, no) => {
+      window.open = (...a) => {
+        const w = open.apply(window, a);
+        if (!w) no(new WindowBlocked());
+        return w;
+      };
+      ask().then(ok, no);
+    });
+  } finally {
+    window.open = open;
+  }
+}
+
 const message = (e: unknown): string => {
-  if (e instanceof ApiError) return e.message;
+  if (e instanceof ApiError || e instanceof WindowBlocked) return e.message;
   const m = (e as any)?.message;
   return typeof m === "string" && m ? m : "The wallet did not respond.";
 };
-const dismissed = (e: unknown) => /clos|reject|declin|cancel|denied/i.test(message(e));
+const dismissed = (e: unknown) => !(e instanceof WindowBlocked) && /clos|reject|declin|cancel|denied/i.test(message(e));
 
 export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -63,6 +86,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const live = useRef<Session | null>(null);
+  const half = useRef<{ address: string; xdr: string; until: number } | null>(null);
   live.current = session;
 
   const clear = useCallback(() => {
@@ -126,15 +150,20 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setConnecting(true);
     try {
       const k = await getKit();
-      const { address } = await k.authModal();
-      await checkNetwork(k);
-      const c = await call<{ xdr: string }>("/api/auth/challenge", { body: { address } });
-      const { signedTxXdr } = await k.signTransaction(c.xdr, { networkPassphrase: TESTNET, address });
+      if (!half.current || half.current.until < Date.now()) {
+        const { address } = await k.authModal();
+        await checkNetwork(k);
+        half.current = { address, xdr: (await call<{ xdr: string }>("/api/auth/challenge", { body: { address } })).xdr, until: Date.now() + 120_000 };
+      }
+      const { address, xdr } = half.current; // kept if the browser blocks the wallet's window, so the next press goes straight to signing
+      const { signedTxXdr } = await orBlocked(() => k.signTransaction(xdr, { networkPassphrase: TESTNET, address }));
+      half.current = null;
       const s = await call<{ token: string; wallet: string }>("/api/auth/verify", { body: { xdr: signedTxXdr } });
       const next = { ...s, walletId: k.selectedModule.productId };
       sessionStorage.setItem(KEY, JSON.stringify(next));
       setSession(next);
     } catch (e) {
+      if (!(e instanceof WindowBlocked)) half.current = null;
       if (!dismissed(e)) setError(message(e));
     } finally {
       setConnecting(false);
@@ -154,8 +183,9 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     k.setWallet(s.walletId);
     await checkNetwork(k);
     try {
-      return (await k.signTransaction(xdr, { networkPassphrase: TESTNET, address: s.wallet })).signedTxXdr;
+      return (await orBlocked(() => k.signTransaction(xdr, { networkPassphrase: TESTNET, address: s.wallet }))).signedTxXdr;
     } catch (e) {
+      if (e instanceof WindowBlocked) throw e;
       throw new Error(dismissed(e) ? "You did not sign. Nothing was sent." : message(e));
     }
   }, []);
