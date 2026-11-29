@@ -1,0 +1,11 @@
+.env
+.env.*
+
+node_modules
+.next
+.DS_Store
+next-env.d.ts
+*.tsbuildinfo
+data/
+!.env.example
+.neon
