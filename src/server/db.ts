@@ -21,24 +21,51 @@ export async function migrate(url: string): Promise<void> {
   }
 }
 
+const DROPPED = /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|Connection terminated|Authentication timed out|timeout exceeded when trying to connect/i;
+
+/** Tries again when the connection drops. Only for work that is safe to repeat. */
+export async function retryDropped<T>(fn: () => Promise<T>, waits = [150, 600]): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const text = `${(e as any)?.code ?? ""} ${(e as Error)?.message ?? e}`;
+      if (i >= waits.length || !DROPPED.test(text)) throw e;
+      await new Promise((r) => setTimeout(r, waits[i]));
+    }
+  }
+}
+const isRead = (sql: string) => /^\s*SELECT\b/i.test(sql) && !/\bFOR\s+UPDATE\b/i.test(sql);
+
 export async function postgres(url: string): Promise<Db> {
   const { default: pg } = await import("pg");
-  const pool = new pg.Pool({ connectionString: strict(url), max: 5 });
+  const pool = new pg.Pool({ connectionString: strict(url), max: 5, keepAlive: true, connectionTimeoutMillis: 10_000 });
   pool.on("error", (e) => console.error("database connection dropped:", e.message)); // scale to zero closes idle connections
   return {
-    query: async (sql, params = []) => (await pool.query(sql, params)).rows,
+    // A write may have been applied before the connection dropped, so only reads are repeated.
+    query: async (sql, params = []) => (await (isRead(sql) ? retryDropped(() => pool.query(sql, params)) : pool.query(sql, params))).rows,
     tx: async (fn) => {
-      const c = await pool.connect();
+      // Nothing has happened until BEGIN succeeds, so getting that far can be repeated.
+      const c = await retryDropped(async () => {
+        const k = await pool.connect();
+        try {
+          await k.query("BEGIN");
+          return k;
+        } catch (e) {
+          k.release(true);
+          throw e;
+        }
+      });
+      let broken = false;
       try {
-        await c.query("BEGIN");
         const out = await fn(async (sql, params = []) => (await c.query(sql, params)).rows);
         await c.query("COMMIT");
         return out;
       } catch (e) {
-        await c.query("ROLLBACK").catch(() => {});
+        await c.query("ROLLBACK").catch(() => (broken = true));
         throw e;
       } finally {
-        c.release();
+        c.release(broken);
       }
     },
   };
